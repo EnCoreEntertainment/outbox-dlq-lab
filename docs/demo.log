@@ -1,0 +1,296 @@
+outbox-dlq-lab demo started at 2026-12-19T14:08:42Z
+API: http://localhost:18081  mock-target: http://localhost:19001  consumer admin: http://localhost:19093
+
+==============================================================================
+0. Recreate stack from scratch (docker compose down -v; up -d)
+==============================================================================
+$ docker compose down -v --remove-orphans
+$ docker compose up -d
+  Network outbox-dlq-lab_default  Creating
+   Network outbox-dlq-lab_default  Created
+   Volume outbox-dlq-lab_pgdata  Creating
+   Volume outbox-dlq-lab_pgdata  Created
+   Container outbox-dlq-lab-postgres-1  Creating
+   Container outbox-dlq-lab-rabbitmq-1  Creating
+   Container outbox-dlq-lab-postgres-1  Created
+   Container outbox-dlq-lab-migrate-1  Creating
+   Container outbox-dlq-lab-rabbitmq-1  Created
+   Container outbox-dlq-lab-migrate-1  Created
+   Container outbox-dlq-lab-mock-target-1  Creating
+   Container outbox-dlq-lab-api-1  Creating
+   Container outbox-dlq-lab-relay-1  Creating
+   Container outbox-dlq-lab-relay-1  Created
+   Container outbox-dlq-lab-mock-target-1  Created
+   Container outbox-dlq-lab-api-1  Created
+   Container outbox-dlq-lab-consumer-1  Creating
+   Container outbox-dlq-lab-consumer-1  Created
+   Container outbox-dlq-lab-rabbitmq-1  Starting
+   Container outbox-dlq-lab-postgres-1  Starting
+   Container outbox-dlq-lab-rabbitmq-1  Started
+   Container outbox-dlq-lab-postgres-1  Started
+   Container outbox-dlq-lab-postgres-1  Waiting
+   Container outbox-dlq-lab-postgres-1  Healthy
+   Container outbox-dlq-lab-migrate-1  Starting
+   Container outbox-dlq-lab-migrate-1  Started
+   Container outbox-dlq-lab-rabbitmq-1  Waiting
+   Container outbox-dlq-lab-postgres-1  Waiting
+   Container outbox-dlq-lab-migrate-1  Waiting
+   Container outbox-dlq-lab-migrate-1  Waiting
+   Container outbox-dlq-lab-postgres-1  Waiting
+   Container outbox-dlq-lab-migrate-1  Waiting
+   Container outbox-dlq-lab-postgres-1  Healthy
+   Container outbox-dlq-lab-postgres-1  Healthy
+   Container outbox-dlq-lab-migrate-1  Exited
+   Container outbox-dlq-lab-api-1  Starting
+   Container outbox-dlq-lab-migrate-1  Exited
+   Container outbox-dlq-lab-mock-target-1  Starting
+   Container outbox-dlq-lab-migrate-1  Exited
+   Container outbox-dlq-lab-mock-target-1  Started
+   Container outbox-dlq-lab-rabbitmq-1  Waiting
+   Container outbox-dlq-lab-mock-target-1  Waiting
+   Container outbox-dlq-lab-postgres-1  Waiting
+   Container outbox-dlq-lab-migrate-1  Waiting
+   Container outbox-dlq-lab-api-1  Started
+   Container outbox-dlq-lab-migrate-1  Exited
+   Container outbox-dlq-lab-postgres-1  Healthy
+   Container outbox-dlq-lab-mock-target-1  Healthy
+   Container outbox-dlq-lab-rabbitmq-1  Healthy
+   Container outbox-dlq-lab-consumer-1  Starting
+   Container outbox-dlq-lab-rabbitmq-1  Healthy
+   Container outbox-dlq-lab-relay-1  Starting
+   Container outbox-dlq-lab-consumer-1  Started
+   Container outbox-dlq-lab-relay-1  Started
+Waiting for API /readyz, mock-target /healthz and consumer /healthz...
+healthz/readyz OK
+
+==============================================================================
+1. Happy path: POST /v1/orders -> outbox -> relay -> consumer -> confirmed
+==============================================================================
+-> POST /v1/orders
+<- HTTP 201
+{
+  "event_id": "197d37d6-6414-4124-a52d-e60e1d551465",
+  "order": {
+    "id": "4c27fb72-5232-4a76-9670-89e2e2025709",
+    "customer_id": "demo-customer-1",
+    "amount_minor": 12500,
+    "status": "pending",
+    "created_at": "2026-12-19T14:09:30.780074Z"
+  }
+}
+created order 4c27fb72-5232-4a76-9670-89e2e2025709, event_id=197d37d6-6414-4124-a52d-e60e1d551465
+-> GET /v1/outbox?limit=20
+<- HTTP 200
+{
+  "count": 1,
+  "items": [
+    {
+      "id": 1,
+      "event_id": "197d37d6-6414-4124-a52d-e60e1d551465",
+      "aggregate_type": "order",
+      "aggregate_id": "4c27fb72-5232-4a76-9670-89e2e2025709",
+      "event_type": "order.created",
+      "payload": {
+        "order_id": "4c27fb72-5232-4a76-9670-89e2e2025709",
+        "customer_id": "demo-customer-1",
+        "amount_minor": 12500
+      },
+      "created_at": "2026-12-19T14:09:30.780074Z",
+      "published_at": "2026-12-19T14:09:30.966747Z",
+      "attempts": 0,
+      "last_error": null,
+      "next_attempt_at": "2026-12-19T14:09:30.780074Z",
+      "dead": false
+    }
+  ]
+}
+outbox row after delivery:
+{
+  "id": 1,
+  "event_id": "197d37d6-6414-4124-a52d-e60e1d551465",
+  "aggregate_type": "order",
+  "aggregate_id": "4c27fb72-5232-4a76-9670-89e2e2025709",
+  "event_type": "order.created",
+  "payload": {
+    "order_id": "4c27fb72-5232-4a76-9670-89e2e2025709",
+    "customer_id": "demo-customer-1",
+    "amount_minor": 12500
+  },
+  "created_at": "2026-12-19T14:09:30.780074Z",
+  "published_at": "2026-12-19T14:09:30.966747Z",
+  "attempts": 0,
+  "last_error": null,
+  "next_attempt_at": "2026-12-19T14:09:30.780074Z",
+  "dead": false
+}
+order confirmed: confirmed; mock-target delivery_count=1
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'SELECT count(*) FROM processed_events WHERE event_id = '"'"'197d37d6-6414-4124-a52d-e60e1d551465'"'"''
+
+==============================================================================
+2. Two relay processes at once -> SKIP LOCKED -> every event delivered once
+==============================================================================
+$ docker compose up -d --scale relay=2
+relay containers running: 2
+10 orders delivered with delivery_count per event: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+$ docker compose up -d --scale relay=1
+
+==============================================================================
+3. Crash between publish and published_at mark -> duplicate delivery, single business effect
+==============================================================================
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'UPDATE outbox SET published_at = NULL WHERE event_id = '"'"'197d37d6-6414-4124-a52d-e60e1d551465'"'"''
+simulated crash: outbox.published_at reset to NULL for 197d37d6-6414-4124-a52d-e60e1d551465
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'SELECT published_at IS NOT NULL FROM outbox WHERE event_id = '"'"'197d37d6-6414-4124-a52d-e60e1d551465'"'"''
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'SELECT count(*) FROM processed_events WHERE event_id = '"'"'197d37d6-6414-4124-a52d-e60e1d551465'"'"''
+consumer duplicates counter: 0 -> 1
+processed_events rows for event: 1
+mock-target delivery_count for event: 1 (business effect applied once)
+
+==============================================================================
+4. RabbitMQ down -> orders still created, outbox grows, after restart all delivered
+==============================================================================
+$ docker compose stop rabbitmq
+  Container outbox-dlq-lab-rabbitmq-1  Stopping
+   Container outbox-dlq-lab-rabbitmq-1  Stopped
+created 3 orders while RabbitMQ is stopped: ['a75872e4-f56e-4cf2-a41c-d794e6a29392', 'f6ae5355-c23d-4b36-86cd-83116fc78431', 'ece9e146-c67d-4868-84eb-bc139d6a1541']
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead = false AND attempts = 0 AND aggregate_id IN ('"'"'a75872e4-f56e-4cf2-a41c-d794e6a29392'"'"','"'"'f6ae5355-c23d-4b36-86cd-83116fc78431'"'"','"'"'ece9e146-c67d-4868-84eb-bc139d6a1541'"'"')'
+outbox rows pending (published_at NULL, attempts=0, dead=false): 3
+$ docker compose up -d --wait rabbitmq
+after RabbitMQ restart all 3 outage orders are confirmed and delivered once
+
+==============================================================================
+5. FAIL_FIRST_N=3: 3 failed deliveries -> retry TTLs grow -> 4th attempt succeeds
+==============================================================================
+$ docker compose stop consumer
+$ docker compose up -d --no-deps consumer
+consumer status after restart with FAIL_FIRST_N=3: {"duplicates": 0, "fail_next": 3, "failures": 0, "processed": 0}
+-> POST /v1/orders
+<- HTTP 201
+{
+  "event_id": "29d538ee-1faa-4b88-b212-ed14209157de",
+  "order": {
+    "id": "74cc3a89-176a-4553-b1f6-d37c03040f72",
+    "customer_id": "demo-fail3",
+    "amount_minor": 3333,
+    "status": "pending",
+    "created_at": "2026-12-19T14:10:38.494831Z"
+  }
+}
+created order 74cc3a89-176a-4553-b1f6-d37c03040f72 event_id=29d538ee-1faa-4b88-b212-ed14209157de
+$ docker compose exec -T postgres psql -U outbox -d outbox_lab -tAc 'SELECT attempts FROM outbox WHERE event_id = '"'"'29d538ee-1faa-4b88-b212-ed14209157de'"'"''
+order confirmed after 50.5s; outbox attempts=3; consumer stats: {"duplicates": 0, "fail_next": 0, "failures": 3, "processed": 1}
+$ docker compose logs --no-color --tail 200 consumer
+consumer retry log excerpt:
+  consumer-1  | {"time":"2026-12-19T14:10:38.735005384Z","level":"WARN","msg":"event processing failed; scheduling retry","event_id":"29d538ee-1faa-4b88-b212-ed14209157de","event_type":"order.created","attempt":1,"max_attempts":5,"error":"injected failure (FAIL_FIRST_N/fail-next)"}
+  consumer-1  | {"time":"2026-12-19T14:10:43.765619237Z","level":"WARN","msg":"event processing failed; scheduling retry","event_id":"29d538ee-1faa-4b88-b212-ed14209157de","event_type":"order.created","attempt":2,"max_attempts":5,"error":"injected failure (FAIL_FIRST_N/fail-next)"}
+  consumer-1  | {"time":"2026-12-19T14:10:58.795946676Z","level":"WARN","msg":"event processing failed; scheduling retry","event_id":"29d538ee-1faa-4b88-b212-ed14209157de","event_type":"order.created","attempt":3,"max_attempts":5,"error":"injected failure (FAIL_FIRST_N/fail-next)"}
+  consumer-1  | {"time":"2026-12-19T14:11:28.870982358Z","level":"INFO","msg":"event processed","event_id":"29d538ee-1faa-4b88-b212-ed14209157de","event_type":"order.created","aggregate_id":"74cc3a89-176a-4553-b1f6-d37c03040f72"}
+$ docker compose stop consumer
+$ docker compose up -d --no-deps consumer
+
+==============================================================================
+6. 5 failed deliveries -> DLQ -> GET /v1/dlq -> redrive -> successful processing
+==============================================================================
+consumer fail-next set: {"fail_next":5}
+-> POST /v1/orders
+<- HTTP 201
+{
+  "event_id": "da1d81dc-70b5-4662-bf5c-9a80f65c4caa",
+  "order": {
+    "id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+    "customer_id": "demo-dlq",
+    "amount_minor": 6666,
+    "status": "pending",
+    "created_at": "2026-12-19T14:11:37.40101Z"
+  }
+}
+created order 8bbfb534-f6a2-44da-a0c3-04ea46400d2b event_id=da1d81dc-70b5-4662-bf5c-9a80f65c4caa
+DLQ item:
+{
+  "id": 16,
+  "event_id": "da1d81dc-70b5-4662-bf5c-9a80f65c4caa",
+  "aggregate_type": "order",
+  "aggregate_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+  "event_type": "order.created",
+  "payload": {
+    "order_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+    "customer_id": "demo-dlq",
+    "amount_minor": 6666
+  },
+  "created_at": "2026-12-19T14:11:37.40101Z",
+  "published_at": "2026-12-19T14:11:37.506891Z",
+  "attempts": 5,
+  "last_error": "injected failure (FAIL_FIRST_N/fail-next)",
+  "next_attempt_at": "2026-12-19T14:11:37.40101Z",
+  "dead": true
+}
+consumer status at DLQ: {"duplicates": 0, "fail_next": 0, "failures": 5, "processed": 0}
+-> POST /v1/dlq/da1d81dc-70b5-4662-bf5c-9a80f65c4caa/redrive
+<- HTTP 200
+{
+  "event": {
+    "id": 16,
+    "event_id": "da1d81dc-70b5-4662-bf5c-9a80f65c4caa",
+    "aggregate_type": "order",
+    "aggregate_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+    "event_type": "order.created",
+    "payload": {
+      "order_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+      "customer_id": "demo-dlq",
+      "amount_minor": 6666
+    },
+    "created_at": "2026-12-19T14:11:37.40101Z",
+    "published_at": null,
+    "attempts": 0,
+    "last_error": null,
+    "next_attempt_at": "2026-12-19T14:12:58.148947Z",
+    "dead": false
+  }
+}
+redrive response:
+{
+  "event": {
+    "id": 16,
+    "event_id": "da1d81dc-70b5-4662-bf5c-9a80f65c4caa",
+    "aggregate_type": "order",
+    "aggregate_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+    "event_type": "order.created",
+    "payload": {
+      "order_id": "8bbfb534-f6a2-44da-a0c3-04ea46400d2b",
+      "customer_id": "demo-dlq",
+      "amount_minor": 6666
+    },
+    "created_at": "2026-12-19T14:11:37.40101Z",
+    "published_at": null,
+    "attempts": 0,
+    "last_error": null,
+    "next_attempt_at": "2026-12-19T14:12:58.148947Z",
+    "dead": false
+  }
+}
+after redrive: order status=confirmed, mock-target delivery_count=1, DLQ count=0
+
+==============================================================================
+7. Metrics snapshot
+==============================================================================
+API /metrics (selected):
+outbox_lab_http_requests_total{route="GET /healthz",service="api",status="200"} 1
+outbox_lab_http_requests_total{route="GET /readyz",service="api",status="200"} 74
+outbox_lab_http_requests_total{route="GET /v1/dlq",service="api",status="200"} 82
+outbox_lab_http_requests_total{route="GET /v1/orders/{id}",service="api",status="200"} 185
+outbox_lab_http_requests_total{route="GET /v1/outbox",service="api",status="200"} 1
+outbox_lab_http_requests_total{route="POST /v1/dlq/{event_id}/redrive",service="api",status="200"} 1
+outbox_lab_http_requests_total{route="POST /v1/orders",service="api",status="201"} 16
+outbox_lab_orders_created_total 16
+
+consumer /metrics (selected):
+outbox_lab_consumer_dead_total 1
+outbox_lab_consumer_duplicates_total 0
+outbox_lab_consumer_failures_total 5
+outbox_lab_consumer_processed_total 1
+outbox_lab_consumer_retries_total 4
+
+mock-target /metrics (selected):
+outbox_lab_mock_target_received_total 16
+outbox_lab_mock_target_rejected_total 0
+
+DEMO COMPLETED SUCCESSFULLY

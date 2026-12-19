@@ -1,0 +1,15 @@
+title = "outbox-dlq-lab gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Demo-only credentials and local test URLs"
+regexes = [
+  '''outbox:outbox''',
+  '''demo-webhook-secret''',
+  '''API_KEYS[=:]\s*demo''',
+  '''X-Api-Key:\s*demo''',
+  '''RABBITMQ_DEFAULT_PASS:\s*outbox''',
+  '''POSTGRES_PASSWORD:\s*outbox''',
+]

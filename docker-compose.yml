@@ -1,0 +1,171 @@
+x-app: &app
+  image: outbox-dlq-lab:local
+  build:
+    context: .
+
+x-db-env: &db-env
+  DATABASE_URL: postgres://outbox:outbox@postgres:5432/outbox_lab?sslmode=disable
+
+x-rabbit-env: &rabbit-env
+  RABBITMQ_URL: amqp://outbox:outbox@rabbitmq:5672/
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: outbox
+      POSTGRES_PASSWORD: outbox
+      POSTGRES_DB: outbox_lab
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U outbox -d outbox_lab"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    user: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: outbox
+      RABBITMQ_DEFAULT_PASS: outbox
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 5s
+
+  migrate:
+    <<: *app
+    command: ["/app/migrate"]
+    environment:
+      <<: *db-env
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["/app/api"]
+    environment:
+      <<: *db-env
+      API_ADDR: ":8080"
+      API_KEYS: ${API_KEYS:-demo}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  relay:
+    <<: *app
+    command: ["/app/relay"]
+    environment:
+      <<: [*db-env, *rabbit-env]
+      RELAY_METRICS_ADDR: ":9091"
+      RELAY_RECONNECT_INTERVAL: ${RELAY_RECONNECT_INTERVAL:-1s}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-100}
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-500ms}
+      OUTBOX_MAX_ATTEMPTS: ${OUTBOX_MAX_ATTEMPTS:-5}
+      OUTBOX_BACKOFF_BASE: ${OUTBOX_BACKOFF_BASE:-1s}
+      OUTBOX_PUBLISH_TIMEOUT: ${OUTBOX_PUBLISH_TIMEOUT:-5s}
+      RETRY_TTLS: ${RETRY_TTLS:-5s,15s,30s}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    expose:
+      - "9091"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9091/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  mock-target:
+    <<: *app
+    command: ["/app/mock-target"]
+    environment:
+      MOCK_TARGET_ADDR: ":9000"
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-demo-webhook-secret}
+      FAIL_FIRST_N: "0"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    ports:
+      - "${MOCK_TARGET_PORT:-9000}:9000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  consumer:
+    <<: *app
+    command: ["/app/consumer"]
+    environment:
+      <<: [*db-env, *rabbit-env]
+      CONSUMER_NAME: ${CONSUMER_NAME:-orders-consumer}
+      CONSUMER_ADMIN_ADDR: ":9092"
+      CONSUMER_MAX_ATTEMPTS: ${CONSUMER_MAX_ATTEMPTS:-5}
+      CONSUMER_PREFETCH: ${CONSUMER_PREFETCH:-10}
+      RETRY_TTLS: ${RETRY_TTLS:-5s,15s,30s}
+      FAIL_FIRST_N: ${FAIL_FIRST_N:-0}
+      MOCK_TARGET_URL: http://mock-target:9000/events
+      MOCK_TARGET_TIMEOUT: ${MOCK_TARGET_TIMEOUT:-5s}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-demo-webhook-secret}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    ports:
+      - "${CONSUMER_ADMIN_PORT:-9092}:9092"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      mock-target:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9092/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

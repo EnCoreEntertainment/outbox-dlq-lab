@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: fmt, vet, staticcheck, tests (-race)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: outbox
+          POSTGRES_PASSWORD: outbox
+          POSTGRES_DB: outbox_lab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U outbox -d outbox_lab"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+      rabbitmq:
+        image: rabbitmq:3.13-management
+        env:
+          RABBITMQ_DEFAULT_USER: outbox
+          RABBITMQ_DEFAULT_PASS: outbox
+        ports:
+          - 5672:5672
+        options: >-
+          --user rabbitmq
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 40
+    env:
+      TEST_DATABASE_URL: postgres://outbox:outbox@localhost:5432/outbox_lab?sslmode=disable
+      TEST_RABBITMQ_URL: amqp://outbox:outbox@localhost:5672/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+
+      - name: Wait for services
+        run: |
+          for port in 5432 5672; do
+            timeout 60 bash -c "until (echo >/dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 1; done"
+          done
+
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal)"
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.5.1
+          "$(go env GOPATH)/bin/staticcheck" ./...
+
+      - name: go test -race
+        run: go test -race -count=1 ./...
+
+      - name: go build
+        run: go build ./...
+
+  docker:
+    name: Docker build, non-root, compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --build-arg VERSION=ci -t outbox-dlq-lab:ci .
+
+      - name: Verify non-root user
+        run: |
+          id_output="$(docker run --rm --entrypoint id outbox-dlq-lab:ci)"
+          echo "$id_output"
+          echo "$id_output" | grep -q 'uid=10001'
+
+      - name: Compose config
+        run: docker compose config >/dev/null
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+
+      - name: Install gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.21.2
+
+      - name: Scan repository
+        run: |
+          "$(go env GOPATH)/bin/gitleaks" detect --no-git --source . \
+            --config .gitleaks.toml --verbose --redact
